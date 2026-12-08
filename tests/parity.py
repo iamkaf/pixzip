@@ -64,8 +64,8 @@ def capture():
 
     got, coded = [], pictures.coded
 
-    def record(path, kind, key, w, h, px, cols, mix, clear):
-        rec, n = coded(path, kind, key, w, h, px, cols, mix, clear)
+    def record(path, kind, key, w, h, px, cols, mix, clear, light=None):
+        rec, n = coded(path, kind, key, w, h, px, cols, mix, clear, light)
         palette = [c for col in cols for c in col]
         for a, b, q in mix:     # a mix of two colours, as one colour for the measure
             palette += [(cols[a][i] * (4 - q) + cols[b][i] * q + 2) // 4 for i in range(3)]
