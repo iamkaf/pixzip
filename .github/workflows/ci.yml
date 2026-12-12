@@ -30,3 +30,14 @@ jobs:
       - run: gcc -std=c11 -Os -Wall -Wextra -Werror -ffreestanding -nostdlib -c pixzip.c -o pixzip.o
       - run: CC=clang python3 test.py
       - run: python3 tests/parity.py
+
+  rust:
+    name: Rust encoder and C parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: gcc -std=c11 -O2 main.c pixzip.c encode.c lodepng/lodepng.c -o pixzip
+      - run: cargo build --manifest-path rust/Cargo.toml --release --locked
+      - run: cargo test --manifest-path rust/Cargo.toml --release --locked
+      - run: python3 rust/parity.py
