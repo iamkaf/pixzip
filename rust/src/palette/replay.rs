@@ -89,7 +89,7 @@ pub(super) fn mirrors(px: &[u8], w: usize, palette: &[[u8; 4]], best: &mut Choic
     let original = best.map;
     let mapped: Vec<_> = px.iter().map(|&v| original[v as usize]).collect();
     let replay = Replay::new(&mapped, w, k);
-    let trials = 64.min(32_000_000 / px.len());
+    let trials = 192.min(32_000_000 / px.len());
     let mut rng = Random::new();
     let mut seen = vec![original];
     for _ in 0..trials {

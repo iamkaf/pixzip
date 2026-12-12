@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as directory:
         sizes = check(work, path, png.read(path)[:3])
         print(path.stem, *sizes, flush=True)
         totals = [a + b for a, b in zip(totals, sizes)]
-    assert totals == [70362, 68994, 68957], totals
+    assert totals == [70362, 68994, 68955], totals
     print("total", *totals, flush=True)
 
     inputs = work / "inputs"
