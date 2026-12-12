@@ -314,6 +314,19 @@ static int palette_order(const struct picture *p, int rev, uint8_t *map)
     for (i = 0; i < n; i++)
         map[order[i]] = (uint8_t)((i ^ mask) < n ? i ^ mask : i);
     refine(p, lit, count, map);
+    /* With no alpha table, give zero to the first pixel if we can do
+       it by mirroring complete branches. This saves its literal. */
+    if (!p->alphas) {
+        uint32_t width = 1;
+
+        mask = map[p->px[rev ? p->w * p->h - 1 : 0]];
+        while (width <= mask)
+            width *= 2;
+        if (width <= n)
+            for (i = 0; i < n; i++)
+                if (map[i] < width)
+                    map[i] ^= mask;
+    }
     return 1;
 }
 
