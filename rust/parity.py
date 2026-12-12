@@ -49,22 +49,31 @@ def check(work, path, expected):
         run(c, "pack", *flags, path, out)
         reference = out.read_bytes()
         out.unlink()
-        run(rust, "pack", *flags, path, out)
+        options = flags + ["--match-c"] if flags else []
+        run(rust, "pack", *options, path, out)
         assert out.read_bytes() == reference, (path, flags)
         run(c, "unpack", out, back)
         assert png.read(back)[:3] == expected, (path, flags)
         sizes.append(len(reference))
-    return sizes
+    run(rust, "pack", "--best", path, out)
+    data = out.read_bytes()
+    assert len(data) <= min(sizes), path
+    run(c, "unpack", out, back)
+    assert png.read(back)[:3] == expected, (path, "deeper search")
+    run(rust, "pack", "--best", path, out)
+    assert out.read_bytes() == data, (path, "nondeterministic search")
+    return sizes + [len(data)]
 
 
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
-    totals = [0, 0]
+    totals = [0, 0, 0]
+    print("picture, C/Rust default, C/Rust --best --match-c, Rust --best")
     for path in sorted((root / "corpus").glob("*.png")):
         sizes = check(work, path, png.read(path)[:3])
         print(path.stem, *sizes, flush=True)
         totals = [a + b for a, b in zip(totals, sizes)]
-    assert totals == [70362, 68994], totals
+    assert totals == [70362, 68994, 68986], totals
     print("total", *totals, flush=True)
 
     inputs = work / "inputs"

@@ -1,8 +1,8 @@
-//! The C tool's palette search. One unit of cost is 1/4096 bit.
+//! Palette search for both optimized modes. One unit of cost is 1/4096 bit.
 
 const SAMPLE: usize = 16384;
 const BIT: u32 = 4096;
-type Map = [u8; 256];
+pub(super) type Map = [u8; 256];
 
 mod cost;
 use cost::Tree;
@@ -213,23 +213,78 @@ impl Search {
         }
     }
 
-    fn refine(&mut self) -> Map {
+    // Half the proposals stay in a nearby subtree. Occasionally move
+    // a whole group so that useful pairings can travel together.
+    fn anneal(&mut self) -> Map {
         let k = self.order.len();
+        let rounds = 192 * k;
+        let mut rng = Random::new();
+        let (mut best, mut map) = (self.total, self.map);
+        for t in 0..rounds {
+            let width = if rng.pick(4) == 0 {
+                1 << rng.pick(k.ilog2() as usize)
+            } else {
+                1
+            };
+            let blocks = k / width;
+            let i = rng.pick(blocks);
+            let mut j = rng.pick(blocks);
+            if rng.pick(2) == 0 {
+                let levels = (blocks.ilog2() as usize - 1).max(1);
+                let span = 1 << (2 + rng.pick(levels));
+                j = (i & !(span - 1)) + rng.pick(span);
+            }
+            if i == j || j >= blocks {
+                continue;
+            }
+
+            // Accept an uphill move of d bits with probability 2^(-d/T).
+            // Cool linearly from three bits. Integer logs and a fixed seed
+            // make every choice independent of floating point and timing.
+            let temperature = 3 * BIT * (rounds - t) as u32 / rounds as u32;
+            let log = u32::from(cost::price(1 + rng.pick(2047) as u32));
+            let slack = 1 + log * temperature / BIT;
+            self.try_swap(i.min(j) * width, i.max(j) * width, width, slack);
+            if self.total < best {
+                (best, map) = (self.total, self.map);
+            }
+        }
+        // Settle into a local minimum after cooling.
+        for _ in 0..2 {
+            let before = self.total;
+            self.pass(0, true);
+            if self.total == before {
+                break;
+            }
+        }
+        if self.total < best {
+            self.map
+        } else {
+            map
+        }
+    }
+
+    fn pass(&mut self, slack: u32, siblings: bool) {
+        let k = self.order.len();
+        let mut width = 1;
+        while 2 * width <= k {
+            for i in (0..=k - 2 * width).step_by(width) {
+                for j in (i + width..=k - width).step_by(width) {
+                    // Siblings only invert one bit, but can move alpha bytes.
+                    if siblings || i ^ j != width {
+                        self.try_swap(i, j, width, slack);
+                    }
+                }
+            }
+            width *= 2;
+        }
+    }
+
+    fn refine(&mut self) -> Map {
         let (mut best, mut map) = (self.total, self.map);
         for slack in [4 * BIT, BIT, 0, 0] {
             let before = self.total;
-            let mut width = 1;
-            while 2 * width <= k {
-                for i in (0..=k - 2 * width).step_by(width) {
-                    for j in (i + width..=k - width).step_by(width) {
-                        // Swapping siblings just inverts a bit.
-                        if i ^ j != width {
-                            self.try_swap(i, j, width, slack);
-                        }
-                    }
-                }
-                width *= 2;
-            }
+            self.pass(slack, false);
             if self.total < best {
                 (best, map) = (self.total, self.map);
             }
@@ -239,6 +294,28 @@ impl Search {
         }
         map
     }
+}
+
+// Xorshift32 with a fixed, nonzero seed.
+struct Random(u32);
+
+impl Random {
+    fn new() -> Self {
+        Self(4127)
+    }
+
+    fn pick(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        ((u64::from(self.0) * n as u64) >> 32) as usize
+    }
+}
+
+pub(super) fn deeper(scan: &[u8], w: usize, palette: &[[u8; 4]], map: Map) -> Map {
+    let lit = literals(scan, w);
+    let map = Search::new(&lit, palette, map).anneal();
+    mirror(scan, palette, map)
 }
 
 pub(super) fn order(scan: &[u8], px: &[u8], w: usize, palette: &[[u8; 4]]) -> Option<Map> {
@@ -268,7 +345,12 @@ pub(super) fn order(scan: &[u8], px: &[u8], w: usize, palette: &[[u8; 4]]) -> Op
         map[v as usize] = if i ^ mask < k { i ^ mask } else { i } as u8;
     }
     map = Search::new(&lit, palette, map).refine();
-    if alpha.is_none() {
+    Some(mirror(scan, palette, map))
+}
+
+fn mirror(scan: &[u8], palette: &[[u8; 4]], mut map: Map) -> Map {
+    let k = palette.len();
+    if palette.iter().all(|p| p[3] == 255) {
         // Mirror complete branches to make the first pixel a west hit.
         let mask = map[scan[0] as usize];
         let width = (mask as usize + 1).next_power_of_two();
@@ -280,7 +362,7 @@ pub(super) fn order(scan: &[u8], px: &[u8], w: usize, palette: &[[u8; 4]]) -> Op
             }
         }
     }
-    Some(map)
+    map
 }
 
 #[cfg(test)]

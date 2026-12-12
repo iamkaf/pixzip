@@ -114,10 +114,15 @@ fn main() {
             (Mode::KeepPalette, input, output)
         }
         [cmd, flag, input, output] if cmd == "pack" && flag == "--best" => {
+            (Mode::Best, input, output)
+        }
+        [cmd, flag, opt, input, output]
+            if cmd == "pack" && flag == "--best" && opt == "--match-c" =>
+        {
             (Mode::MatchC, input, output)
         }
         _ => {
-            eprintln!("usage: pixzip pack [--best] INPUT.png OUTPUT.pxz");
+            eprintln!("usage: pixzip pack [--best [--match-c]] INPUT.png OUTPUT.pxz");
             process::exit(2)
         }
     };

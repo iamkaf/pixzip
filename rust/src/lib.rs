@@ -8,6 +8,8 @@ pub enum Mode {
     KeepPalette,
     /// Reproduce the palette search in the C tool.
     MatchC,
+    /// Also anneal the palette for the more promising scan.
+    Best,
 }
 
 struct Coder {
@@ -208,13 +210,12 @@ pub fn pack(
     validate(px, w, h, k)?;
     let mut trial = px.to_vec();
     let mut best = file(&mut trial, w, h, palette);
-    let mut winner = px.to_vec();
+    let mut winner: palette::Map = std::array::from_fn(|i| i as u8);
     if mode != Mode::KeepPalette && k > 1 {
         let reverse: Vec<_> = px.iter().rev().copied().collect();
-        for scan in [px, &reverse] {
-            let Some(map) = palette::order(scan, px, w as usize, palette) else {
-                break;
-            };
+        let scans = [px, &reverse];
+        let mut maps = [[0; 256]; 2];
+        let mut consider = |map: palette::Map| {
             let mut colours = vec![[0; 4]; k];
             for i in 0..k {
                 colours[map[i] as usize] = palette[i];
@@ -225,7 +226,21 @@ pub fn pack(
             let candidate = file(&mut trial, w, h, &colours);
             if candidate.len() < best.len() {
                 best = candidate;
-                winner.copy_from_slice(&trial);
+                winner = map;
+            }
+            best[9] as usize
+        };
+        // Both C candidates remain in contention, even when the estimated
+        // price favours another ordering. Only complete file sizes count.
+        for (i, scan) in scans.iter().enumerate() {
+            let Some(map) = palette::order(scan, px, w as usize, palette) else {
+                break;
+            };
+            maps[i] = map;
+            let direction = consider(map);
+            if mode == Mode::Best && i == 1 {
+                let extra = palette::deeper(scans[direction], w as usize, palette, maps[direction]);
+                consider(extra);
             }
         }
     }
@@ -244,7 +259,12 @@ pub fn pack(
             count,
         )
     };
-    if bad != 0 || trial != winner {
+    if bad != 0
+        || trial
+            .iter()
+            .zip(px)
+            .any(|(&v, &orig)| v != winner[orig as usize])
+    {
         return Err("failed to pack");
     }
     Ok(best)

@@ -2,7 +2,7 @@
 use super::{exchange, BIT};
 
 // Integer -log2(q/2048), including palette.h's rounding at each square.
-const fn price(mut q: u32) -> u16 {
+pub(super) const fn price(mut q: u32) -> u16 {
     let mut cost = 0;
     while q < 2048 {
         q *= 2;
