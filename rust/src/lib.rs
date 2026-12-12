@@ -18,7 +18,7 @@ pub enum Mode {
     KeepPalette,
     /// Reproduce the palette search in the C tool.
     MatchC,
-    /// Anneal the palette and search for a shorter zero-padded ending.
+    /// Try compact and reordered palettes and shorter zero-padded endings.
     Best,
 }
 
@@ -224,17 +224,32 @@ extern "C" {
     ) -> i32;
 }
 
-/// Pack one picture with a palette of RGBA entries. Try both scan orders
-/// and check the winning file with the shipping C decoder.
-pub fn pack(
-    px: &[u8],
-    w: u16,
-    h: u16,
-    palette: &[[u8; 4]],
-    mode: Mode,
-) -> Result<Vec<u8>, &'static str> {
+// Give every distinct RGBA value in use one slot. Keep the original
+// order so the reduced palette is also a useful search seed.
+fn reduce(px: &[u8], palette: &[[u8; 4]]) -> (palette::Map, Vec<[u8; 4]>) {
+    let mut used = [false; 256];
+    for &v in px {
+        used[v as usize] = true;
+    }
+    let mut map = [0; 256];
+    let mut colours = Vec::new();
+    for (i, &colour) in palette.iter().enumerate() {
+        if used[i] {
+            let index = colours
+                .iter()
+                .position(|&p| p == colour)
+                .unwrap_or_else(|| {
+                    colours.push(colour);
+                    colours.len() - 1
+                });
+            map[i] = index as u8;
+        }
+    }
+    (map, colours)
+}
+
+fn search(px: &[u8], w: u16, h: u16, palette: &[[u8; 4]], mode: Mode) -> (Vec<u8>, palette::Map) {
     let k = palette.len();
-    validate(px, w, h, k)?;
     let mut trial = px.to_vec();
     let compact = mode == Mode::Best;
     let mut best = file(&mut trial, w, h, palette, compact);
@@ -256,6 +271,35 @@ pub fn pack(
             (best[9] as usize, winner)
         });
     }
+    (best, winner)
+}
+
+/// Pack one picture with a palette of RGBA entries. Try both scan orders
+/// and check the winning file with the shipping C decoder.
+pub fn pack(
+    px: &[u8],
+    w: u16,
+    h: u16,
+    palette: &[[u8; 4]],
+    mode: Mode,
+) -> Result<Vec<u8>, &'static str> {
+    let k = palette.len();
+    validate(px, w, h, k)?;
+    let (mut best, mut winner) = search(px, w, h, palette, mode);
+    if mode == Mode::Best {
+        // Merging repeated colours can change the neighbour predictions.
+        // Compare complete sizes before giving up the original indices.
+        let (map, colours) = reduce(px, palette);
+        if colours.len() < k {
+            let dense: Vec<_> = px.iter().map(|&v| map[v as usize]).collect();
+            let (candidate, order) = search(&dense, w, h, &colours, mode);
+            if candidate.len() < best.len() {
+                best = candidate;
+                winner = map.map(|i| order[i as usize]);
+            }
+        }
+    }
+    let mut trial = vec![0; px.len()];
     let bytes = u32::try_from(best.len()).map_err(|_| "file too large")?;
     let count = unsafe { pixzip_scratch(k as u32) };
     let mut scratch = vec![0u16; count as usize];
@@ -313,11 +357,30 @@ mod tests {
                     })
                     .collect();
                 let file = pack(&px, n, 1, &palette, Mode::Best).unwrap();
-                let stream = &file[16 + 3 * k as usize..];
+                let stream = &file[16 + 3 * (usize::from(file[8]) + 1)..];
                 assert_eq!(stream[0], 0);
                 assert!(stream.len() == 1 || stream.last() != Some(&0));
             }
         }
+    }
+
+    #[test]
+    fn best_keeps_distinct_rgba_values() {
+        let palette = [
+            [4, 5, 6, 0],
+            [4, 5, 6, 255],
+            [4, 5, 6, 0],
+            [1, 2, 3, 255], // unused
+            [4, 5, 7, 0],
+        ];
+        let px = [0, 1, 2, 4];
+        let best = pack(&px, 4, 1, &palette, Mode::Best).unwrap();
+        assert_eq!(best[8] + 1, 3);
+        let original = pack(&px, 4, 1, &palette, Mode::MatchC).unwrap();
+        assert_eq!(original[8] + 1, 5);
+        let one = pack(&[0, 2], 2, 1, &palette, Mode::Best).unwrap();
+        assert_eq!(one[8], 0);
+        assert_eq!(&one[16..20], &palette[0]);
     }
 
     #[test]
