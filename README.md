@@ -19,7 +19,7 @@ Pixzip was built for Pinion, a game that has to fit on one floppy disk. It is a 
 
 ## How small
 
-The gallery above shows sizes with the original palette order. By default Pixzip searches for a better order, saving **1,368 bytes** across the eight public pictures.
+The gallery above shows sizes with the original palette order. With `--best`, Pixzip also searches for a better order, saving **1,368 bytes** across the eight public pictures. The table shows `--best`.
 
 | Picture | Pixels | Colours | PNG | oxipng | zopflipng | WebP | GIF | Pixzip |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -45,10 +45,10 @@ Sizes are in bytes, for whole files including the header and palette.
 - **GIF** is [ImageMagick](https://imagemagick.org) 7.1's output, squeezed by [gifsicle](https://www.lcdf.org/gifsicle/) 1.96 with `-O3`.
 - [optipng](https://optipng.sourceforge.net) 7.9.1 was measured too, but it never beat oxipng.
 
-Run `./pixzip compare corpus/*.png` to measure the public corpus.
+Run `./pixzip compare --best corpus/*.png` to measure the public corpus.
 
 <details>
-<summary>Sizes with the original palettes (<code>compare --keep-palette</code>)</summary>
+<summary>Sizes with the original palettes (<code>compare</code>)</summary>
 
 <p align="center"><img alt="Total bytes with the original palette orders. On the public corpus: GIF 143,527, PNG 89,301, oxipng 80,155, zopflipng 80,137, WebP 76,806, Pixzip 70,362. On 65 Pinion pictures: GIF 194,676, PNG 186,414, zopflipng 174,074, oxipng 172,746, WebP 158,900, Pixzip 141,588." src=".github/readme/sizes.png"></p>
 
@@ -84,12 +84,12 @@ What each command does:
 
 - **`pack`** takes any PNG of up to 256 colours and 65,535 pixels a side.
   - It starts with the PNG's palette, trimmed after the last entry in use. For a PNG without a palette it takes the colours in the order they first appear.
-  - It tries other palette orders and changes the indices only if the whole file gets smaller.
-  - Use `pixzip pack --keep-palette INPUT.png OUTPUT.pxz` to keep the original order and indices.
+  - It keeps that order and the picture's indices, and packs in well under a second.
+  - `pixzip pack --best INPUT.png OUTPUT.pxz` also searches other palette orders and changes the indices only if the whole file gets smaller. It saves about 2% on the corpus and takes up to a few seconds a picture: use it for a final build.
   - Alpha is kept exactly, and so are the colours of clear pixels.
   - It decodes its own output before writing it, to prove the round trip.
 - **`unpack`** writes an indexed PNG with the file's palette and indices.
-- **`compare`** prints each picture's size in every format of the table above, with a total row for more than one picture. It runs the tools it finds on the `PATH` and prints `-` for the rest. `compare --keep-palette` turns off the palette search for Pixzip. The other tools always start from the original order.
+- **`compare`** prints each picture's size in every format of the table above, with a total row for more than one picture. It runs the tools it finds on the `PATH` and prints `-` for the rest. `compare --best` turns on the palette search for Pixzip. The other tools always start from the original order.
 
 ## Embed the decoder
 
@@ -171,7 +171,7 @@ This builds the decoder, the encoder and the tool with AddressSanitizer and Unde
 - the decoder compiles with `-ffreestanding -nostdlib` and has no undefined symbols;
 - the C encoder matches `pixzip.py`, the Python reference, byte for byte, at every palette-size edge from 1 to 256 entries and at sizes from 1 × 1 to 65,535 × 1;
 - the C decoder decodes it all into buffers of exactly the size needed;
-- every corpus picture round-trips to the same pixels and packs again to the same bytes, and `--keep-palette` reproduces the original files.
+- every corpus picture round-trips to the same pixels and packs again to the same bytes, and packing without `--best` reproduces the original files.
 - damaged and truncated files, a flipped bit in every byte, and thousands of random streams get the same verdict from the C and Python decoders;
 - the tool refuses what it can't keep: more than 256 colours, 16-bit colour, non-PNG files and damaged Pixzip files.
 

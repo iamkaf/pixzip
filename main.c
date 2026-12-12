@@ -370,27 +370,28 @@ static void compare(int count, char **paths, int keep)
 
 static void usage(void)
 {
-    fputs("usage: pixzip pack [--keep-palette] INPUT.png OUTPUT.pxz\n"
+    fputs("usage: pixzip pack [--best] INPUT.png OUTPUT.pxz\n"
           "       pixzip unpack INPUT.pxz OUTPUT.png\n"
-          "       pixzip compare [--keep-palette] INPUT.png...\n", stderr);
+          "       pixzip compare [--best] INPUT.png...\n", stderr);
     exit(2);
 }
 
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "";
-    int keep = argc > 2 && !strcmp(argv[2], "--keep-palette");
+    int best = argc > 2 && !strcmp(argv[2], "--best");
+    int keep = !best;
 
-    if (!strcmp(cmd, "compare") && argc > 2 + keep)
-        compare(argc - 2 - keep, argv + 2 + keep, keep);
-    else if (!strcmp(cmd, "pack") && argc == 4 + keep) {
+    if (!strcmp(cmd, "compare") && argc > 2 + best)
+        compare(argc - 2 - best, argv + 2 + best, keep);
+    else if (!strcmp(cmd, "pack") && argc == 4 + best) {
         struct picture p;
         uint32_t n;
         uint8_t *out;
 
-        load_png(&p, argv[2 + keep]);
-        out = pack(&p, &n, argv[2 + keep], keep);
-        spill(argv[3 + keep], out, n);
+        load_png(&p, argv[2 + best]);
+        out = pack(&p, &n, argv[2 + best], keep);
+        spill(argv[3 + best], out, n);
         free(out);
         free(p.px);
     } else if (!strcmp(cmd, "unpack") && argc == 4)

@@ -29,6 +29,6 @@ If you add a check to the decoder, add a test that fails without it. If you chan
 
 ## Write the change
 
-Keep the decoder small and freestanding: integer arithmetic, no allocation, no static state, no C library. If a change affects its size or the sizes in the README, measure them again the way the README describes, and update the tables. `./pixzip compare corpus/*.png` makes the size table.
+Keep the decoder small and freestanding: integer arithmetic, no allocation, no static state, no C library. If a change affects its size or the sizes in the README, measure them again the way the README describes, and update the tables. `./pixzip compare --best corpus/*.png` makes the size table.
 
 Make each commit one change. Write its subject as a short plain sentence, and use its body to say why the change is needed and anything a reader of the diff can't see.

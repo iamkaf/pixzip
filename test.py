@@ -165,7 +165,7 @@ raw(b"\1" + bytes(4), 2, 2, 2)
 digest, kept = hashlib.sha256(), hashlib.sha256()
 for path in sorted(Path("corpus").glob("*.png")):
     packed, back = work / (path.stem + ".pxz"), work / (path.stem + ".png")
-    run(cli, "pack", path, packed)
+    run(cli, "pack", "--best", path, packed)
     data = packed.read_bytes()
     digest.update(data)
     w, h, rgba, indexed = png.read(path)
@@ -175,7 +175,7 @@ for path in sorted(Path("corpus").glob("*.png")):
     assert (W, H) == (w, h) and [colours[v] for v in px] == rgba, f"{path}: packed wrong"
     if indexed:
         assert k == max(indexed[0]) + 1 and sorted(colours) == sorted(indexed[1][:k]), path
-    run(cli, "pack", "--keep-palette", path, work / "kept.pxz")
+    run(cli, "pack", path, work / "kept.pxz")
     original = (work / "kept.pxz").read_bytes()
     kept.update(original)
     assert len(data) <= len(original), f"{path}: palette search made the file larger"
@@ -188,7 +188,7 @@ for path in sorted(Path("corpus").glob("*.png")):
     run(cli, "unpack", packed, back)
     assert png.read(back)[2] == rgba, f"{path}: unpacked wrong"
     assert png.read(back)[3][0] == px, f"{path}: unpacked with other indices"
-    run(cli, "pack", back, packed)
+    run(cli, "pack", "--best", back, packed)
     assert packed.read_bytes() == data, f"{path}: the second pack changed the file"
 assert kept.hexdigest() == KEPT, f"the original palettes pack to {kept.hexdigest()}"
 assert digest.hexdigest() == CORPUS, f"the corpus packs to {digest.hexdigest()}"
@@ -205,14 +205,14 @@ many = [(i & 255, i >> 8, 0, 255) for i in range(257)]
 png.write_rgba(work / "many.png", 257, 1, many)
 refuses(cli, "pack", work / "many.png", work / "x.pxz")
 png.write_rgba(work / "few.png", 257, 1, many[:256] + [many[0]])
-run(cli, "pack", work / "few.png", work / "few.pxz")
+run(cli, "pack", "--best", work / "few.png", work / "few.pxz")
 assert pixzip.decode((work / "few.pxz").read_bytes())[2][-1] == 0
 png.write(work / "deep.png", 2, 1, [bytes([1, 1, 2, 3, 3, 3, 4, 4, 9, 9, 9, 9, 7, 7, 7, 7])], 6, 16)
 refuses(cli, "pack", work / "deep.png", work / "x.pxz")
 png.write(work / "wide.png", 2, 1, [bytes([1, 1, 2, 2, 3, 3, 255, 255, 9, 9, 9, 9, 7, 7, 0, 0])], 6, 16)
-run(cli, "pack", work / "wide.png", work / "wide.pxz")
+run(cli, "pack", "--best", work / "wide.png", work / "wide.pxz")
 assert pixzip.decode((work / "wide.pxz").read_bytes())[2:] == ([1, 0], bytes([9, 9, 7, 1, 2, 3]), b"\0")
-run(cli, "pack", "--keep-palette", work / "wide.png", work / "wide.pxz")
+run(cli, "pack", work / "wide.png", work / "wide.pxz")
 assert pixzip.decode((work / "wide.pxz").read_bytes())[3:] == (bytes([1, 2, 3, 9, 9, 7]), b"\xff\0")
 refuses(cli, "pack", "README.md", work / "x.pxz")
 (work / "bad.pxz").write_bytes(small[0][:-1])
