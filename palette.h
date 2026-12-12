@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct picture {
     uint32_t w, h, k, alphas;
@@ -108,6 +109,166 @@ static void cluster(const struct literal *lit, uint32_t count, uint8_t *order, u
     free(weight);
 }
 
+/* -log2(q / 2048) in 4096ths of a bit. Normalize, then get the
+   fractional bits by repeated squaring, without a math library. */
+static uint16_t price(uint32_t q)
+{
+    uint32_t cost = 0, bit;
+
+    while (q < 2048) {
+        q *= 2;
+        cost += 4096;
+    }
+    q <<= 4;    /* 1 <= q / 32768 < 2 */
+    for (bit = 2048; bit; bit >>= 1) {
+        q = q * q >> 15;
+        if (q >= 65536) {
+            q >>= 1;
+            cost -= bit;
+        }
+    }
+    return (uint16_t)cost;
+}
+
+struct transition {
+    uint16_t cost, next;
+};
+
+struct context {
+    uint8_t used[256];
+    uint32_t start, end;
+};
+
+struct model {
+    struct transition step[4096];
+    struct context ctx[256];
+    uint8_t values[SAMPLE];
+    uint32_t base;
+};
+
+/* Group the literals by north colour, keeping each tree's coding order.
+   Tabulate both outcomes of the range coder's probability update. */
+static void prepare(struct model *m, const struct literal *lit, uint32_t count, uint32_t k)
+{
+    uint32_t i, c, at;
+
+    for (i = 1; i < 2048; i++) {
+        m->step[2 * i].cost = price(i);
+        m->step[2 * i].next = (uint16_t)(i + ((2048 - i) >> 4));
+        m->step[2 * i + 1].cost = price(2048 - i);
+        m->step[2 * i + 1].next = (uint16_t)(i - (i >> 4));
+    }
+    m->base = 1;
+    while (m->base < k)
+        m->base *= 2;
+    for (i = 0; i < count; i++)
+        m->ctx[lit[i].north].end++;
+    for (c = 0, at = 0; c < k; c++) {
+        m->ctx[c].start = at;
+        at += m->ctx[c].end;
+        m->ctx[c].end = m->ctx[c].start;
+    }
+    for (i = 0; i < count; i++) {
+        struct context *tree = m->ctx + lit[i].north;
+
+        m->values[tree->end++] = lit[i].colour;
+        tree->used[lit[i].colour] = 1;
+    }
+}
+
+/* The nodes along a path are independent, so we can visit them from
+   leaf to root. Even SAMPLE * 8 bits at the lowest probability (15/2048)
+   cost less than 2^32 units. */
+static uint32_t tree_cost(const struct model *m, const struct context *tree, const uint8_t *map)
+{
+    uint16_t prob[256];
+    uint32_t i, v, sum = 0;
+
+    for (i = 1; i < m->base; i++)
+        prob[i] = 1024;
+    for (i = tree->start; i < tree->end; i++)
+        for (v = m->base + map[m->values[i]]; v > 1; v >>= 1) {
+            struct transition t = m->step[2 * prob[v >> 1] + (v & 1)];
+
+            sum += t.cost;
+            prob[v >> 1] = t.next;
+        }
+    return sum;
+}
+
+static uint32_t alpha_cost(const struct picture *p, const uint8_t *map)
+{
+    uint32_t i, n = 0;
+
+    for (i = 0; i < p->alphas; i++)
+        if (p->alpha[i] != 255 && map[i] >= n)
+            n = map[i] + 1;
+    return n * 8 * 4096;
+}
+
+struct search {
+    struct model model;
+    uint8_t order[256];    /* index to colour, the inverse of map */
+    uint32_t cost[256];
+    uint64_t total;
+};
+
+/* A swap affects only trees that have seen one of its colours. */
+static void try_swap(const struct picture *p, struct search *s, uint32_t i, uint32_t j, uint32_t width)
+{
+    uint8_t map[256];
+    uint32_t t, c, trial[256];
+    uint64_t sum;
+
+    exchange(s->order + i, s->order + j, width);
+    for (t = 0; t < p->k; t++)
+        map[s->order[t]] = (uint8_t)t;
+    sum = alpha_cost(p, map);
+    for (c = 0; c < p->k; c++) {
+        const struct context *tree = s->model.ctx + c;
+
+        trial[c] = s->cost[c];
+        for (t = 0; t < width; t++)
+            if (tree->used[s->order[i + t]] || tree->used[s->order[j + t]]) {
+                trial[c] = tree_cost(&s->model, tree, map);
+                break;
+            }
+        sum += trial[c];
+    }
+    if (sum < s->total) {
+        s->total = sum;
+        memcpy(s->cost, trial, p->k * sizeof *trial);
+    } else
+        exchange(s->order + i, s->order + j, width);
+}
+
+static void refine(const struct picture *p, const struct literal *lit, uint32_t count, uint8_t *map)
+{
+    struct search s = { 0 };
+    uint32_t k = p->k, pass, width, i, j;
+
+    prepare(&s.model, lit, count, k);
+    s.total = alpha_cost(p, map);
+    for (i = 0; i < k; i++) {
+        s.order[map[i]] = (uint8_t)i;
+        s.cost[i] = tree_cost(&s.model, s.model.ctx + i, map);
+        s.total += s.cost[i];
+    }
+    /* Try individual indices, then whole branches of the tree. */
+    for (pass = 0; pass < 3; pass++) {
+        uint64_t before = s.total;
+
+        for (width = 1; 2 * width <= k; width *= 2)
+            for (i = 0; i + 2 * width <= k; i += width)
+                for (j = i + width; j + width <= k; j += width)
+                    try_swap(p, &s, i, j, width);
+        if (s.total == before)
+            break;
+    }
+    for (i = 0; i < k; i++)
+        map[s.order[i]] = (uint8_t)i;
+}
+
 static int palette_order(const struct picture *p, int rev, uint8_t *map)
 {
     struct literal lit[SAMPLE];
@@ -143,6 +304,7 @@ static int palette_order(const struct picture *p, int rev, uint8_t *map)
         }
     for (i = 0; i < n; i++)
         map[order[i]] = (uint8_t)((i ^ mask) < n ? i ^ mask : i);
+    refine(p, lit, count, map);
     return 1;
 }
 
