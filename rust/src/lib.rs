@@ -1,4 +1,14 @@
 //! Pixzip version 1 encoder for indexed pictures. See FORMAT.md.
+//!
+//! [encode] writes a raw stream, [pack] a whole file checked by the C
+//! decoder. Build with a C compiler and `cargo build --release` in `rust/`.
+//! The CLI reads PNGs with the same vendored LodePNG as the C tool.
+//!
+//! ```text
+//! pixzip pack INPUT.png OUTPUT.pxz                   # keep the palette
+//! pixzip pack --best INPUT.png OUTPUT.pxz            # search for a smaller file
+//! pixzip pack --best --match-c INPUT.png OUTPUT.pxz  # match the C tool's --best
+//! ```
 
 mod palette;
 
@@ -8,7 +18,7 @@ pub enum Mode {
     KeepPalette,
     /// Reproduce the palette search in the C tool.
     MatchC,
-    /// Also anneal the palette for the more promising scan.
+    /// Anneal the palette and search for a shorter zero-padded ending.
     Best,
 }
 
@@ -74,7 +84,7 @@ fn neighbours(px: &[u8], i: usize, w: usize, x: usize) -> (u8, u8, u8) {
     (west, north, ne)
 }
 
-fn stream(px: &[u8], w: usize, k: usize) -> Vec<u8> {
+fn stream(px: &[u8], w: usize, k: usize, compact: bool) -> Vec<u8> {
     let bits = k.next_power_of_two().trailing_zeros();
     let mut prob = vec![1024; 128 + k + (k << bits)];
     prob[128..128 + k].fill(1536);
@@ -117,8 +127,25 @@ fn stream(px: &[u8], w: usize, k: usize) -> Vec<u8> {
             }
         }
     }
+    if compact {
+        // Any integer in [low, low + range) decodes to the same answers.
+        // range >= 2^24, so at least three low bytes can be made zero.
+        // Try four first. Do this before shifting so carries propagate.
+        let aligned = coder.low.next_multiple_of(1 << 32);
+        coder.low = if aligned < coder.low + u64::from(coder.range) {
+            aligned
+        } else {
+            coder.low.next_multiple_of(1 << 24)
+        };
+    }
     for _ in 0..5 {
         coder.shift();
+    }
+    if compact {
+        // Version 1 reads zeros past the end. Keep the mandatory first byte.
+        while coder.bytes.len() > 1 && coder.bytes.last() == Some(&0) {
+            coder.bytes.pop();
+        }
     }
     coder.bytes
 }
@@ -152,16 +179,16 @@ pub fn encode(
     } else {
         px
     };
-    let bytes = stream(scan, w as usize, colours);
+    let bytes = stream(scan, w as usize, colours, false);
     u32::try_from(bytes.len()).map_err(|_| "stream too large")?;
     Ok(bytes)
 }
 
-fn file(px: &mut [u8], w: u16, h: u16, palette: &[[u8; 4]]) -> Vec<u8> {
+fn file(px: &mut [u8], w: u16, h: u16, palette: &[[u8; 4]], compact: bool) -> Vec<u8> {
     let k = palette.len();
-    let forward = stream(px, w as usize, k);
+    let forward = stream(px, w as usize, k, compact);
     px.reverse();
-    let backward = stream(px, w as usize, k);
+    let backward = stream(px, w as usize, k, compact);
     px.reverse();
     let reversed = backward.len() < forward.len();
     let bytes = if reversed { backward } else { forward };
@@ -209,13 +236,11 @@ pub fn pack(
     let k = palette.len();
     validate(px, w, h, k)?;
     let mut trial = px.to_vec();
-    let mut best = file(&mut trial, w, h, palette);
+    let compact = mode == Mode::Best;
+    let mut best = file(&mut trial, w, h, palette, compact);
     let mut winner: palette::Map = std::array::from_fn(|i| i as u8);
     if mode != Mode::KeepPalette && k > 1 {
-        let reverse: Vec<_> = px.iter().rev().copied().collect();
-        let scans = [px, &reverse];
-        let mut maps = [[0; 256]; 2];
-        let mut consider = |map: palette::Map| {
+        palette::search(px, w as usize, palette, mode, |map| {
             let mut colours = vec![[0; 4]; k];
             for i in 0..k {
                 colours[map[i] as usize] = palette[i];
@@ -223,26 +248,13 @@ pub fn pack(
             for (out, &v) in trial.iter_mut().zip(px) {
                 *out = map[v as usize];
             }
-            let candidate = file(&mut trial, w, h, &colours);
+            let candidate = file(&mut trial, w, h, &colours, compact);
             if candidate.len() < best.len() {
                 best = candidate;
                 winner = map;
             }
-            best[9] as usize
-        };
-        // Both C candidates remain in contention, even when the estimated
-        // price favours another ordering. Only complete file sizes count.
-        for (i, scan) in scans.iter().enumerate() {
-            let Some(map) = palette::order(scan, px, w as usize, palette) else {
-                break;
-            };
-            maps[i] = map;
-            let direction = consider(map);
-            if mode == Mode::Best && i == 1 {
-                let extra = palette::deeper(scans[direction], w as usize, palette, maps[direction]);
-                consider(extra);
-            }
-        }
+            (best[9] as usize, winner)
+        });
     }
     let bytes = u32::try_from(best.len()).map_err(|_| "file too large")?;
     let count = unsafe { pixzip_scratch(k as u32) };
@@ -279,8 +291,33 @@ mod tests {
         let px = [0, 0, 1, 1, 0, 2, 2, 1, 0, 0, 2, 1];
         let colours = [[0, 0, 0, 0], [255; 4], [200, 40, 40, 255]];
         let data = pack(&px, 4, 3, &colours, Mode::KeepPalette).unwrap();
-        assert_eq!(data,b"PXZ\x01\x04\0\x03\0\x02\0\x01\0\x07\0\0\0\0\0\0\xff\xff\xff\xc8\x28\x28\0\0\xcd\x89\xb3\x89\xd0\0");
+        let example = b"PXZ\x01\x04\0\x03\0\x02\0\x01\0\x07\0\0\0\
+                        \0\0\0\xff\xff\xff\xc8\x28\x28\0\
+                        \0\xcd\x89\xb3\x89\xd0\0";
+        assert_eq!(data, example);
         assert_eq!(encode(&px, 4, 3, 3, false).unwrap(), &data[26..]);
+    }
+
+    #[test]
+    fn short_streams_decode_with_implicit_zeros() {
+        // Include carries, constant runs and streams shorter than the
+        // decoder's five-byte initialization. Pack checks every index.
+        let mut seed = 4127u32;
+        for k in [1, 2, 3, 7, 16, 33, 128, 255, 256] {
+            let palette: Vec<_> = (0..k).map(|v| [v as u8, 0, 0, 255]).collect();
+            for n in [1, 2, 3, 5, 8, 13, 32, 67, 256] {
+                let px: Vec<_> = (0..n)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        ((seed >> 8) % k) as u8
+                    })
+                    .collect();
+                let file = pack(&px, n, 1, &palette, Mode::Best).unwrap();
+                let stream = &file[16 + 3 * k as usize..];
+                assert_eq!(stream[0], 0);
+                assert!(stream.len() == 1 || stream.last() != Some(&0));
+            }
+        }
     }
 
     #[test]

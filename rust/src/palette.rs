@@ -304,21 +304,25 @@ impl Random {
         Self(4127)
     }
 
-    fn pick(&mut self, n: usize) -> usize {
+    fn next(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
-        ((u64::from(self.0) * n as u64) >> 32) as usize
+        self.0
+    }
+
+    fn pick(&mut self, n: usize) -> usize {
+        ((u64::from(self.next()) * n as u64) >> 32) as usize
     }
 }
 
-pub(super) fn deeper(scan: &[u8], w: usize, palette: &[[u8; 4]], map: Map) -> Map {
+fn deeper(scan: &[u8], w: usize, palette: &[[u8; 4]], map: Map) -> Map {
     let lit = literals(scan, w);
     let map = Search::new(&lit, palette, map).anneal();
     mirror(scan, palette, map)
 }
 
-pub(super) fn order(scan: &[u8], px: &[u8], w: usize, palette: &[[u8; 4]]) -> Option<Map> {
+fn order(scan: &[u8], px: &[u8], w: usize, palette: &[[u8; 4]]) -> Option<Map> {
     let lit = literals(scan, w);
     let k = palette.len();
     let mut order = Vec::with_capacity(k);
@@ -363,6 +367,63 @@ fn mirror(scan: &[u8], palette: &[[u8; 4]], mut map: Map) -> Map {
         }
     }
     map
+}
+
+// Mirror complete branches away from index zero. This preserves the
+// estimated literal price but rounding can change the final range and
+// the number of bytes needed to name a point in it.
+fn flip(mut map: Map, k: usize, rng: &mut Random) -> Map {
+    let mut width = 1;
+    while 4 * width <= k {
+        for start in (2 * width..=k - 2 * width).step_by(2 * width) {
+            if rng.next() & 1 != 0 {
+                for v in &mut map[..k] {
+                    if (*v as usize) & !(2 * width - 1) == start {
+                        *v ^= width as u8;
+                    }
+                }
+            }
+        }
+        width *= 2;
+    }
+    map
+}
+
+pub(super) fn search(
+    px: &[u8],
+    w: usize,
+    palette: &[[u8; 4]],
+    mode: super::Mode,
+    mut consider: impl FnMut(Map) -> (usize, Map),
+) {
+    let reverse: Vec<_> = px.iter().rev().copied().collect();
+    let scans = [px, &reverse];
+    // Keep both C candidates in contention. A sparse palette stays intact.
+    let Some(forward) = order(px, px, w, palette) else {
+        return;
+    };
+    consider(forward);
+    let Some(backward) = order(&reverse, px, w, palette) else {
+        return;
+    };
+    let (direction, _) = consider(backward);
+    if mode == super::Mode::MatchC {
+        return;
+    }
+    let start = [forward, backward][direction];
+    let (_, mut winner) = consider(deeper(scans[direction], w, palette, start));
+
+    // Bound full re-encodes independently of the literal sample limit.
+    let trials = 64.min(32_000_000 / px.len());
+    let mut rng = Random::new();
+    let mut seen = vec![winner];
+    for _ in 0..trials {
+        let map = flip(winner, palette.len(), &mut rng);
+        if !seen.contains(&map) {
+            seen.push(map);
+            winner = consider(map).1;
+        }
+    }
 }
 
 #[cfg(test)]

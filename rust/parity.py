@@ -68,12 +68,12 @@ def check(work, path, expected):
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
     totals = [0, 0, 0]
-    print("picture, C/Rust default, C/Rust --best --match-c, Rust --best")
+    print("picture, C/Rust default, C --best (Rust --best --match-c), Rust --best")
     for path in sorted((root / "corpus").glob("*.png")):
         sizes = check(work, path, png.read(path)[:3])
         print(path.stem, *sizes, flush=True)
         totals = [a + b for a, b in zip(totals, sizes)]
-    assert totals == [70362, 68994, 68986], totals
+    assert totals == [70362, 68994, 68957], totals
     print("total", *totals, flush=True)
 
     inputs = work / "inputs"
