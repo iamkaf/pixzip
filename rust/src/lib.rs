@@ -22,23 +22,76 @@ pub enum Mode {
     Best,
 }
 
-struct Coder {
+// Counting and writing share the same arithmetic and delayed carries.
+// A compact stream ends at the last nonzero byte, or the initial zero.
+trait Output: Default {
+    fn run(&mut self, byte: u8, fill: u8, count: usize);
+    fn trim(&mut self);
+}
+
+impl Output for Vec<u8> {
+    fn run(&mut self, byte: u8, fill: u8, count: usize) {
+        self.push(byte);
+        self.resize(self.len() + count - 1, fill);
+    }
+
+    fn trim(&mut self) {
+        while self.len() > 1 && self.last() == Some(&0) {
+            self.pop();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Count {
+    len: usize,
+    last: usize,
+}
+
+impl Output for Count {
+    fn run(&mut self, byte: u8, fill: u8, count: usize) {
+        if byte != 0 {
+            self.last = self.len + 1;
+        }
+        self.len += count;
+        if count > 1 && fill != 0 {
+            self.last = self.len;
+        }
+    }
+
+    fn trim(&mut self) {
+        self.len = self.last.max(1);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Coder<B> {
     low: u64,
     range: u32,
     cache: u8,
     pending: usize,
-    bytes: Vec<u8>,
+    bytes: B,
 }
 
-impl Coder {
+impl<B: Output> Coder<B> {
+    fn new() -> Self {
+        Self {
+            low: 0,
+            range: u32::MAX,
+            cache: 0,
+            pending: 1,
+            bytes: B::default(),
+        }
+    }
+
     // Delay runs of 0xff until the carry into them is known.
     fn shift(&mut self) {
         let carry = (self.low >> 32) as u8;
         if self.low < 0xff000000 || carry != 0 {
-            self.bytes.push(self.cache.wrapping_add(carry));
-            self.bytes.resize(
-                self.bytes.len() + self.pending - 1,
+            self.bytes.run(
+                self.cache.wrapping_add(carry),
                 255u8.wrapping_add(carry),
+                self.pending,
             );
             self.cache = (self.low >> 24) as u8;
             self.pending = 0;
@@ -48,21 +101,40 @@ impl Coder {
     }
 
     #[inline]
-    fn bit(&mut self, q: &mut u16, one: bool) -> bool {
-        let bound = (self.range >> 11) * u32::from(*q);
+    fn bit(&mut self, q: u16, one: bool) {
+        let bound = (self.range >> 11) * u32::from(q);
         if one {
             self.low += u64::from(bound);
             self.range -= bound;
-            *q -= *q >> 4;
         } else {
             self.range = bound;
-            *q += (2048 - *q) >> 4;
         }
         if self.range < 1 << 24 {
             self.range <<= 8;
             self.shift();
         }
-        one
+    }
+
+    fn finish(mut self, compact: bool) -> B {
+        if compact {
+            // Any integer in [low, low + range) decodes to the same answers.
+            // range >= 2^24, so at least three low bytes can be made zero.
+            // Try four first. Do this before shifting so carries propagate.
+            let aligned = self.low.next_multiple_of(1 << 32);
+            self.low = if aligned < self.low + u64::from(self.range) {
+                aligned
+            } else {
+                self.low.next_multiple_of(1 << 24)
+            };
+        }
+        for _ in 0..5 {
+            self.shift();
+        }
+        if compact {
+            // Version 1 reads zeros past the end. Keep the mandatory first byte.
+            self.bytes.trim();
+        }
+        self.bytes
     }
 }
 
@@ -84,17 +156,21 @@ fn neighbours(px: &[u8], i: usize, w: usize, x: usize) -> (u8, u8, u8) {
     (west, north, ne)
 }
 
-fn stream(px: &[u8], w: usize, k: usize, compact: bool) -> Vec<u8> {
+// The node identifies a branch in the literal tree. Neighbour answers
+// use node zero, which never changes under branch mirrors.
+fn decisions(px: &[u8], w: usize, k: usize, mut emit: impl FnMut(u16, bool, usize)) {
+    let mut bit = |q: &mut u16, one: bool, node: usize| {
+        emit(*q, one, node);
+        if one {
+            *q -= *q >> 4;
+        } else {
+            *q += (2048 - *q) >> 4;
+        }
+        one
+    };
     let bits = k.next_power_of_two().trailing_zeros();
     let mut prob = vec![1024; 128 + k + (k << bits)];
     prob[128..128 + k].fill(1536);
-    let mut coder = Coder {
-        low: 0,
-        range: u32::MAX,
-        cache: 0,
-        pending: 1,
-        bytes: Vec::new(),
-    };
     for (y, row) in px.chunks_exact(w).enumerate() {
         for (x, &v) in row.iter().enumerate() {
             let i = y * w + x;
@@ -110,44 +186,27 @@ fn stream(px: &[u8], w: usize, k: usize, compact: bool) -> Vec<u8> {
                 | ((north == nw) as usize) << 3
                 | ((west == ne) as usize) << 4
                 | (x & 1) << 5;
-            if coder.bit(&mut prob[pattern], v == west)
-                || (north != west && coder.bit(&mut prob[64 + pattern], v == north))
-                || (ne != west
-                    && ne != north
-                    && coder.bit(&mut prob[128 + north as usize], v == ne))
+            if bit(&mut prob[pattern], v == west, 0)
+                || (north != west && bit(&mut prob[64 + pattern], v == north, 0))
+                || (ne != west && ne != north && bit(&mut prob[128 + north as usize], v == ne, 0))
             {
                 continue;
             }
             let tree = 128 + k + ((north as usize) << bits);
             let mut node = 1;
             for shift in (0..bits).rev() {
-                let bit = (v >> shift) & 1;
-                coder.bit(&mut prob[tree + node], bit != 0);
-                node = 2 * node + bit as usize;
+                let one = (v >> shift) & 1;
+                bit(&mut prob[tree + node], one != 0, node);
+                node = 2 * node + one as usize;
             }
         }
     }
-    if compact {
-        // Any integer in [low, low + range) decodes to the same answers.
-        // range >= 2^24, so at least three low bytes can be made zero.
-        // Try four first. Do this before shifting so carries propagate.
-        let aligned = coder.low.next_multiple_of(1 << 32);
-        coder.low = if aligned < coder.low + u64::from(coder.range) {
-            aligned
-        } else {
-            coder.low.next_multiple_of(1 << 24)
-        };
-    }
-    for _ in 0..5 {
-        coder.shift();
-    }
-    if compact {
-        // Version 1 reads zeros past the end. Keep the mandatory first byte.
-        while coder.bytes.len() > 1 && coder.bytes.last() == Some(&0) {
-            coder.bytes.pop();
-        }
-    }
-    coder.bytes
+}
+
+fn stream<B: Output>(px: &[u8], w: usize, k: usize, compact: bool) -> B {
+    let mut coder = Coder::new();
+    decisions(px, w, k, |q, one, _| coder.bit(q, one));
+    coder.finish(compact)
 }
 
 fn validate(px: &[u8], w: u16, h: u16, k: usize) -> Result<(), &'static str> {
@@ -179,19 +238,13 @@ pub fn encode(
     } else {
         px
     };
-    let bytes = stream(scan, w as usize, colours, false);
+    let bytes: Vec<u8> = stream(scan, w as usize, colours, false);
     u32::try_from(bytes.len()).map_err(|_| "stream too large")?;
     Ok(bytes)
 }
 
-fn file(px: &mut [u8], w: u16, h: u16, palette: &[[u8; 4]], compact: bool) -> Vec<u8> {
+fn file(w: u16, h: u16, palette: &[[u8; 4]], reversed: bool, bytes: Vec<u8>) -> Vec<u8> {
     let k = palette.len();
-    let forward = stream(px, w as usize, k, compact);
-    px.reverse();
-    let backward = stream(px, w as usize, k, compact);
-    px.reverse();
-    let reversed = backward.len() < forward.len();
-    let bytes = if reversed { backward } else { forward };
     let n = palette
         .iter()
         .rposition(|p| p[3] != 255)
@@ -224,56 +277,6 @@ extern "C" {
     ) -> i32;
 }
 
-// Give every distinct RGBA value in use one slot. Keep the original
-// order so the reduced palette is also a useful search seed.
-fn reduce(px: &[u8], palette: &[[u8; 4]]) -> (palette::Map, Vec<[u8; 4]>) {
-    let mut used = [false; 256];
-    for &v in px {
-        used[v as usize] = true;
-    }
-    let mut map = [0; 256];
-    let mut colours = Vec::new();
-    for (i, &colour) in palette.iter().enumerate() {
-        if used[i] {
-            let index = colours
-                .iter()
-                .position(|&p| p == colour)
-                .unwrap_or_else(|| {
-                    colours.push(colour);
-                    colours.len() - 1
-                });
-            map[i] = index as u8;
-        }
-    }
-    (map, colours)
-}
-
-fn search(px: &[u8], w: u16, h: u16, palette: &[[u8; 4]], mode: Mode) -> (Vec<u8>, palette::Map) {
-    let k = palette.len();
-    let mut trial = px.to_vec();
-    let compact = mode == Mode::Best;
-    let mut best = file(&mut trial, w, h, palette, compact);
-    let mut winner: palette::Map = std::array::from_fn(|i| i as u8);
-    if mode != Mode::KeepPalette && k > 1 {
-        palette::search(px, w as usize, palette, mode, |map| {
-            let mut colours = vec![[0; 4]; k];
-            for i in 0..k {
-                colours[map[i] as usize] = palette[i];
-            }
-            for (out, &v) in trial.iter_mut().zip(px) {
-                *out = map[v as usize];
-            }
-            let candidate = file(&mut trial, w, h, &colours, compact);
-            if candidate.len() < best.len() {
-                best = candidate;
-                winner = map;
-            }
-            (best[9] as usize, winner)
-        });
-    }
-    (best, winner)
-}
-
 /// Pack one picture with a palette of RGBA entries. Try both scan orders
 /// and check the winning file with the shipping C decoder.
 pub fn pack(
@@ -285,21 +288,29 @@ pub fn pack(
 ) -> Result<Vec<u8>, &'static str> {
     let k = palette.len();
     validate(px, w, h, k)?;
-    let (mut best, mut winner) = search(px, w, h, palette, mode);
-    if mode == Mode::Best {
-        // Merging repeated colours can change the neighbour predictions.
-        // Compare complete sizes before giving up the original indices.
-        let (map, colours) = reduce(px, palette);
-        if colours.len() < k {
-            let dense: Vec<_> = px.iter().map(|&v| map[v as usize]).collect();
-            let (candidate, order) = search(&dense, w, h, &colours, mode);
-            if candidate.len() < best.len() {
-                best = candidate;
-                winner = map.map(|i| order[i as usize]);
-            }
+    let compact = mode == Mode::Best;
+    let mut trial = Vec::new();
+    let (best, winner) = if mode == Mode::KeepPalette || k == 1 {
+        let forward: Vec<u8> = stream(px, w as usize, k, compact);
+        trial.extend(px.iter().rev().copied());
+        let backward: Vec<u8> = stream(&trial, w as usize, k, compact);
+        let reversed = backward.len() < forward.len();
+        let bytes = if reversed { backward } else { forward };
+        (
+            file(w, h, palette, reversed, bytes),
+            std::array::from_fn(|i| i as u8),
+        )
+    } else {
+        let (choice, colours) = palette::search(px, w as usize, palette, mode);
+        trial.extend(px.iter().map(|&v| choice.map[v as usize]));
+        if choice.reversed {
+            trial.reverse();
         }
-    }
-    let mut trial = vec![0; px.len()];
+        let bytes = stream(&trial, w as usize, colours.len(), compact);
+        let data = file(w, h, &colours, choice.reversed, bytes);
+        debug_assert_eq!(data.len(), choice.size);
+        (data, choice.map)
+    };
     let bytes = u32::try_from(best.len()).map_err(|_| "file too large")?;
     let count = unsafe { pixzip_scratch(k as u32) };
     let mut scratch = vec![0u16; count as usize];

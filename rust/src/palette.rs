@@ -5,6 +5,8 @@ const BIT: u32 = 4096;
 pub(super) type Map = [u8; 256];
 
 mod cost;
+mod replay;
+use super::{stream, Count, Mode};
 use cost::Tree;
 
 fn literals(px: &[u8], w: usize) -> Vec<(u8, u8)> {
@@ -369,61 +371,134 @@ fn mirror(scan: &[u8], palette: &[[u8; 4]], mut map: Map) -> Map {
     map
 }
 
-// Mirror complete branches away from index zero. This preserves the
-// estimated literal price but rounding can change the final range and
-// the number of bytes needed to name a point in it.
-fn flip(mut map: Map, k: usize, rng: &mut Random) -> Map {
-    let mut width = 1;
-    while 4 * width <= k {
-        for start in (2 * width..=k - 2 * width).step_by(2 * width) {
-            if rng.next() & 1 != 0 {
-                for v in &mut map[..k] {
-                    if (*v as usize) & !(2 * width - 1) == start {
-                        *v ^= width as u8;
-                    }
-                }
-            }
+pub(super) struct Choice {
+    pub(super) size: usize,
+    pub(super) map: Map,
+    pub(super) reversed: bool,
+}
+
+impl Choice {
+    fn consider(&mut self, palette: &[[u8; 4]], map: Map, reversed: bool, len: usize) {
+        let alpha = palette
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[3] != 255)
+            .map(|(i, _)| usize::from(map[i]) + 1)
+            .max()
+            .unwrap_or(0);
+        let size = 16 + 3 * palette.len() + alpha + len;
+        if size < self.size || (size == self.size && self.reversed && !reversed && self.map == map)
+        {
+            self.size = size;
+            self.reversed = reversed;
+            self.map = map;
         }
-        width *= 2;
     }
-    map
+}
+
+fn choose(px: &[u8], w: usize, palette: &[[u8; 4]], mode: Mode) -> Choice {
+    let k = palette.len();
+    let compact = mode == Mode::Best;
+    let identity = std::array::from_fn(|i| i as u8);
+    let mut best = Choice {
+        size: usize::MAX,
+        map: identity,
+        reversed: false,
+    };
+    let mut mapped = vec![0; px.len()];
+    let mut measure = |best: &mut Choice, map: Map| {
+        for (out, &v) in mapped.iter_mut().zip(px) {
+            *out = map[v as usize];
+        }
+        let a = stream::<Count>(&mapped, w, k, compact).len;
+        mapped.reverse();
+        let b = stream::<Count>(&mapped, w, k, compact).len;
+        best.consider(palette, map, b < a, a.min(b));
+    };
+    measure(&mut best, identity);
+    if k == 1 {
+        return best;
+    }
+    let reverse: Vec<_> = px.iter().rev().copied().collect();
+    let scans = [px, &reverse];
+    let Some(forward) = order(px, px, w, palette) else {
+        return best;
+    };
+    measure(&mut best, forward);
+    let backward = order(&reverse, px, w, palette).expect("both scans use the same colours");
+    measure(&mut best, backward);
+    if compact {
+        let direction = usize::from(best.reversed);
+        let start = [forward, backward][direction];
+        measure(&mut best, deeper(scans[direction], w, palette, start));
+        let old = best.map;
+        replay::mirrors(scans[best.reversed as usize], w, palette, &mut best);
+        if best.map != old {
+            // The opposite scan can still win, including a forward tie.
+            let reversed = !best.reversed;
+            for (out, &v) in mapped.iter_mut().zip(scans[reversed as usize]) {
+                *out = best.map[v as usize];
+            }
+            let len = stream::<Count>(&mapped, w, k, true).len;
+            best.consider(palette, best.map, reversed, len);
+        }
+    }
+    best
+}
+
+// Give every distinct RGBA value in use one slot. Keep the original
+// order so the reduced palette is also a useful search seed.
+fn reduce(px: &[u8], palette: &[[u8; 4]]) -> (Map, Vec<[u8; 4]>) {
+    let mut used = [false; 256];
+    for &v in px {
+        used[v as usize] = true;
+    }
+    let mut map = [0; 256];
+    let mut colours = Vec::new();
+    for (i, &colour) in palette.iter().enumerate() {
+        if used[i] {
+            let index = colours
+                .iter()
+                .position(|&p| p == colour)
+                .unwrap_or_else(|| {
+                    colours.push(colour);
+                    colours.len() - 1
+                });
+            map[i] = index as u8;
+        }
+    }
+    (map, colours)
 }
 
 pub(super) fn search(
     px: &[u8],
     w: usize,
     palette: &[[u8; 4]],
-    mode: super::Mode,
-    mut consider: impl FnMut(Map) -> (usize, Map),
-) {
-    let reverse: Vec<_> = px.iter().rev().copied().collect();
-    let scans = [px, &reverse];
-    // Keep both C candidates in contention. A sparse palette stays intact.
-    let Some(forward) = order(px, px, w, palette) else {
-        return;
-    };
-    consider(forward);
-    let Some(backward) = order(&reverse, px, w, palette) else {
-        return;
-    };
-    let (direction, _) = consider(backward);
-    if mode == super::Mode::MatchC {
-        return;
-    }
-    let start = [forward, backward][direction];
-    let (_, mut winner) = consider(deeper(scans[direction], w, palette, start));
-
-    // Bound full re-encodes independently of the literal sample limit.
-    let trials = 64.min(32_000_000 / px.len());
-    let mut rng = Random::new();
-    let mut seen = vec![winner];
-    for _ in 0..trials {
-        let map = flip(winner, palette.len(), &mut rng);
-        if !seen.contains(&map) {
-            seen.push(map);
-            winner = consider(map).1;
+    mode: Mode,
+) -> (Choice, Vec<[u8; 4]>) {
+    let mut choice = choose(px, w, palette, mode);
+    let mut colours = palette.to_vec();
+    let mut winner = choice.map;
+    if mode == Mode::Best {
+        // Merging repeated colours can change the neighbour predictions.
+        // Compare complete sizes before giving up the original indices.
+        let (map, reduced) = reduce(px, palette);
+        if reduced.len() < palette.len() {
+            let dense: Vec<_> = px.iter().map(|&v| map[v as usize]).collect();
+            let other = choose(&dense, w, &reduced, mode);
+            if other.size < choice.size {
+                choice = other;
+                winner = map.map(|i| choice.map[i as usize]);
+                colours = reduced;
+            }
         }
     }
+    let mut ordered = vec![[0; 4]; colours.len()];
+    for (i, colour) in colours.into_iter().enumerate() {
+        ordered[choice.map[i] as usize] = colour;
+    }
+    choice.map = winner;
+    (choice, ordered)
 }
 
 #[cfg(test)]
