@@ -7,7 +7,7 @@ flags and have AddressSanitizer and UndefinedBehaviorSanitizer.
 - the corpus goes through the CLI and back, against pixzip.py and the PNGs;
 - damaged, truncated and random input gets the same verdict from the C
   and Python decoders;
-- the corpus's files are the ones this version has always made."""
+- the corpus matches both the current and original palette digests."""
 import atexit
 import hashlib
 import os
@@ -32,7 +32,8 @@ atexit.register(shutil.rmtree, work, True)
 strict = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
 sanitized = strict + ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 # The digest of the corpus's packed files, in name order.
-CORPUS = "644da41e601ab3162c99119c990eeac8fff86962581aa23b139d9e0b7f08df84"
+CORPUS = "0987674306109d089130d765a33595e71348d5caa2048a5a53f2dd43a4e1e4f7"
+KEPT = "644da41e601ab3162c99119c990eeac8fff86962581aa23b139d9e0b7f08df84"
 
 
 def run(*command, **kw):
@@ -161,7 +162,7 @@ raw(b"\1" + bytes(4), 2, 2, 2)
 
 # ---------------------------------------------------------------- the corpus
 
-digest = hashlib.sha256()
+digest, kept = hashlib.sha256(), hashlib.sha256()
 for path in sorted(Path("corpus").glob("*.png")):
     packed, back = work / (path.stem + ".pxz"), work / (path.stem + ".png")
     run(cli, "pack", path, packed)
@@ -173,12 +174,23 @@ for path in sorted(Path("corpus").glob("*.png")):
     colours = [tuple(palette[3 * i:3 * i + 3]) + (alpha[i] if i < len(alpha) else 255,) for i in range(k)]
     assert (W, H) == (w, h) and [colours[v] for v in px] == rgba, f"{path}: packed wrong"
     if indexed:
-        assert px == indexed[0] and colours == indexed[1][:k], f"{path}: the palette was not kept"
+        assert k == max(indexed[0]) + 1 and sorted(colours) == sorted(indexed[1][:k]), path
+    run(cli, "pack", "--keep-palette", path, work / "kept.pxz")
+    original = (work / "kept.pxz").read_bytes()
+    kept.update(original)
+    assert len(data) <= len(original), f"{path}: palette search made the file larger"
+    if indexed:
+        _, _, indices, rgb, a = pixzip.decode(original)
+        assert indices == indexed[0] and rgb == bytes(v for c in indexed[1][:k] for v in c[:3]), path
+        assert a == bytes(c[3] for c in indexed[1][:k]).rstrip(b"\xff"), path
     assert pixzip.pack(px, w, h, palette, alpha) == data, f"{path}: the CLI's file differs from pixzip.py's"
     whole(data)
     run(cli, "unpack", packed, back)
     assert png.read(back)[2] == rgba, f"{path}: unpacked wrong"
     assert png.read(back)[3][0] == px, f"{path}: unpacked with other indices"
+    run(cli, "pack", back, packed)
+    assert packed.read_bytes() == data, f"{path}: the second pack changed the file"
+assert kept.hexdigest() == KEPT, f"the original palettes pack to {kept.hexdigest()}"
 assert digest.hexdigest() == CORPUS, f"the corpus packs to {digest.hexdigest()}"
 
 # ---------------------------------------------------------------- the CLI
@@ -199,6 +211,8 @@ png.write(work / "deep.png", 2, 1, [bytes([1, 1, 2, 3, 3, 3, 4, 4, 9, 9, 9, 9, 7
 refuses(cli, "pack", work / "deep.png", work / "x.pxz")
 png.write(work / "wide.png", 2, 1, [bytes([1, 1, 2, 2, 3, 3, 255, 255, 9, 9, 9, 9, 7, 7, 0, 0])], 6, 16)
 run(cli, "pack", work / "wide.png", work / "wide.pxz")
+assert pixzip.decode((work / "wide.pxz").read_bytes())[2:] == ([1, 0], bytes([9, 9, 7, 1, 2, 3]), b"\0")
+run(cli, "pack", "--keep-palette", work / "wide.png", work / "wide.pxz")
 assert pixzip.decode((work / "wide.pxz").read_bytes())[3:] == (bytes([1, 2, 3, 9, 9, 7]), b"\xff\0")
 refuses(cli, "pack", "README.md", work / "x.pxz")
 (work / "bad.pxz").write_bytes(small[0][:-1])

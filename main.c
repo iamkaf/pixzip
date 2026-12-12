@@ -6,6 +6,7 @@
 
 #include "lodepng/lodepng.h"
 #include "pixzip.h"
+#include "palette.h"
 
 #ifdef _WIN32
 #include <process.h>
@@ -15,12 +16,6 @@
 #include <unistd.h>
 #define QUIET " >/dev/null 2>&1"
 #endif
-
-struct picture {
-    uint32_t w, h, k, alphas;
-    uint8_t *px;
-    uint8_t rgb[768], alpha[256];
-};
 
 static void die(const char *what, const char *why)
 {
@@ -154,12 +149,44 @@ static void load_png(struct picture *p, const char *path)
     free(file);
 }
 
-static uint8_t *pack(const struct picture *p, uint32_t *n, const char *path)
+static uint8_t *pack(const struct picture *p, uint32_t *n, const char *path, int keep)
 {
     uint8_t *out = pixzip_pack(p->px, p->w, p->h, p->rgb, p->k, p->alpha, p->alphas, n);
+    struct picture trial;
+    uint8_t map[256];
+    uint32_t i, rev;
 
     if (!out)
         die(path, "failed to pack");
+    if (keep || p->k == 1)
+        return out;
+    trial.px = grab((size_t)p->w * p->h);
+    for (rev = 0; rev < 2; rev++) {
+        uint32_t size;
+        uint8_t *candidate;
+
+        if (!palette_order(p, rev, map))
+            break;
+        trial.alphas = 0;
+        for (i = 0; i < p->k; i++) {
+            uint32_t j = map[i];
+
+            memcpy(trial.rgb + 3 * j, p->rgb + 3 * i, 3);
+            trial.alpha[j] = p->alpha[i];
+            if (p->alpha[i] != 255 && j >= trial.alphas)
+                trial.alphas = j + 1;
+        }
+        for (i = 0; i < p->w * p->h; i++)
+            trial.px[i] = map[p->px[i]];
+        candidate = pixzip_pack(trial.px, p->w, p->h, trial.rgb, p->k, trial.alpha, trial.alphas, &size);
+        if (candidate && size < *n) {
+            free(out);
+            out = candidate;
+            *n = size;
+        } else
+            free(candidate);
+    }
+    free(trial.px);
     return out;
 }
 
@@ -266,7 +293,7 @@ static long run(const char *out, const char *format, const char *a, const char *
 #define COLUMNS 7
 static const char *column[COLUMNS] = { "PNG", "oxipng", "optipng", "zopflipng", "WebP", "GIF", "Pixzip" };
 
-static void measure(const char *path, long *total)
+static void measure(const char *path, long *total, int keep)
 {
     struct picture p;
     uint8_t *packed, *indexed;
@@ -277,7 +304,7 @@ static void measure(const char *path, long *total)
     int t;
 
     load_png(&p, path);
-    packed = pack(&p, &n, path);
+    packed = pack(&p, &n, path, keep);
     indexed = png(p.px, p.w, p.h, p.rgb, p.k, p.alpha, p.alphas, &pn);
     spill(in, indexed, pn);
     s[0] = (long)pn;
@@ -318,7 +345,7 @@ static void measure(const char *path, long *total)
     free(p.px);
 }
 
-static void compare(int count, char **paths)
+static void compare(int count, char **paths, int keep)
 {
     long total[COLUMNS] = { 0 };
     int i, t;
@@ -328,7 +355,7 @@ static void compare(int count, char **paths)
         printf(" %9s", column[t]);
     printf("\n");
     for (i = 0; i < count; i++)
-        measure(paths[i], total);
+        measure(paths[i], total, keep);
     if (count > 1) {
         printf("%-32s %7s %4s", "total", "", "");
         for (t = 0; t < COLUMNS; t++) {
@@ -343,26 +370,27 @@ static void compare(int count, char **paths)
 
 static void usage(void)
 {
-    fputs("usage: pixzip pack INPUT.png OUTPUT.pxz\n"
+    fputs("usage: pixzip pack [--keep-palette] INPUT.png OUTPUT.pxz\n"
           "       pixzip unpack INPUT.pxz OUTPUT.png\n"
-          "       pixzip compare INPUT.png...\n", stderr);
+          "       pixzip compare [--keep-palette] INPUT.png...\n", stderr);
     exit(2);
 }
 
 int main(int argc, char **argv)
 {
     const char *cmd = argc > 1 ? argv[1] : "";
+    int keep = argc > 2 && !strcmp(argv[2], "--keep-palette");
 
-    if (!strcmp(cmd, "compare") && argc > 2)
-        compare(argc - 2, argv + 2);
-    else if (!strcmp(cmd, "pack") && argc == 4) {
+    if (!strcmp(cmd, "compare") && argc > 2 + keep)
+        compare(argc - 2 - keep, argv + 2 + keep, keep);
+    else if (!strcmp(cmd, "pack") && argc == 4 + keep) {
         struct picture p;
         uint32_t n;
         uint8_t *out;
 
-        load_png(&p, argv[2]);
-        out = pack(&p, &n, argv[2]);
-        spill(argv[3], out, n);
+        load_png(&p, argv[2 + keep]);
+        out = pack(&p, &n, argv[2 + keep], keep);
+        spill(argv[3 + keep], out, n);
         free(out);
         free(p.px);
     } else if (!strcmp(cmd, "unpack") && argc == 4)

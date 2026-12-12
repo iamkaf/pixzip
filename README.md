@@ -76,12 +76,13 @@ cl /O2 main.c pixzip.c encode.c lodepng/lodepng.c /Fe:pixzip.exe
 What each command does:
 
 - **`pack`** takes any PNG of up to 256 colours and 65,535 pixels a side.
-  - An indexed PNG keeps its palette and indices, trimmed after the last entry it uses.
-  - Any other PNG gets a palette of its colours, in the order they first appear.
+  - It starts with the PNG's palette, trimmed after the last entry in use. For a PNG without a palette it takes the colours in the order they first appear.
+  - It tries other palette orders and changes the indices only if the whole file gets smaller.
+  - Use `pixzip pack --keep-palette INPUT.png OUTPUT.pxz` to keep the original order and indices.
   - Alpha is kept exactly, and so are the colours of clear pixels.
   - It decodes its own output before writing it, to prove the round trip.
 - **`unpack`** writes an indexed PNG with the file's palette and indices.
-- **`compare`** prints each picture's size in every format of the table above, with a total row for more than one picture. It runs the tools it finds on the `PATH` and prints `-` for the rest.
+- **`compare`** prints each picture's size in every format of the table above, with a total row for more than one picture. It runs the tools it finds on the `PATH` and prints `-` for the rest. `compare --keep-palette` turns off the palette search for Pixzip. The other tools always start from the original order.
 
 ## Embed the decoder
 
@@ -139,6 +140,8 @@ Each question is asked in a context, so the coder learns what usually happens wh
 
 The encoder also codes the picture backwards, from the bottom right, and keeps the shorter stream.
 
+The PNG tool can choose which index stands for each colour. It groups colours that often appear as literals close together in the same tree. That gives them common leading bits, which the coder can learn faster. The library calls keep the indices you give them.
+
 Pixzip never treats an index as a number to predict. In a palette picture, close indices need not be close colours, so it only asks which colours are equal and which sit next to which. That puts it closer to [JBIG](https://en.wikipedia.org/wiki/JBIG), which also codes binary decisions in context with an adaptive arithmetic coder, than to PNG.
 
 ### Where it comes from
@@ -161,7 +164,7 @@ This builds the decoder, the encoder and the tool with AddressSanitizer and Unde
 - the decoder compiles with `-ffreestanding -nostdlib` and has no undefined symbols;
 - the C encoder matches `pixzip.py`, the Python reference, byte for byte, at every palette-size edge from 1 to 256 entries and at sizes from 1 × 1 to 65,535 × 1;
 - the C decoder decodes it all into buffers of exactly the size needed;
-- every corpus picture round-trips, to the same pixels, palette and bytes as always;
+- every corpus picture round-trips to the same pixels and packs again to the same bytes, and `--keep-palette` reproduces the original files;
 - damaged and truncated files, a flipped bit in every byte, and thousands of random streams get the same verdict from the C and Python decoders;
 - the tool refuses what it can't keep: more than 256 colours, 16-bit colour, non-PNG files and damaged Pixzip files.
 
