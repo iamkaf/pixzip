@@ -48,20 +48,27 @@ fn encode_png(data: &[u8], mode: Mode) -> Result<Vec<u8>, &'static str> {
     let n = w as usize * h as usize;
     let depth = bits as usize;
     let size = if colours != 0 {
-        (n * depth).div_ceil(8)
+        n.div_ceil(8 / depth)
     } else {
-        n * 4 * (depth / 8)
+        let stride = 4 * (depth / 8);
+        if n > isize::MAX as usize / stride {
+            unsafe { free_png(raw) };
+            return Err("out of memory");
+        }
+        n * stride
     };
     // SAFETY: on success read_png returns exactly this many bytes, with
     // no padding between rows. Copy the indices before releasing the buffer.
     let pixels = unsafe { slice::from_raw_parts(raw, size) };
     let indices = if colours != 0 {
+        let per_byte = 8 / depth;
         let mut px = Vec::with_capacity(n);
-        for i in 0..n {
-            let at = i * depth;
-            let v = (pixels[at / 8] >> (8 - depth - at % 8)) & (255 >> (8 - depth));
-            px.push(v);
+        for &byte in pixels {
+            for i in (0..per_byte).rev() {
+                px.push((byte >> (i * depth)) & (255 >> (8 - depth)));
+            }
         }
+        px.truncate(n);
         let used = usize::from(*px.iter().max().unwrap()) + 1;
         if used > colours {
             Err("uses an index past its palette")
