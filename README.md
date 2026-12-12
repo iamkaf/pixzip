@@ -15,29 +15,29 @@ Pixzip is a lossless codec for palette pictures: pixel art, sprites, tile sheets
 
 Pixzip was built for Pinion, a game that has to fit on one floppy disk. It is a sibling of [Heddle](https://github.com/iamkaf/heddle), which packs the same game's code.
 
-<p align="center"><img alt="Three of Kenney's CC0 sprite sheets at 2 and 3 times their size: Tiny Town, Pixel Shmup tiles and Pixel Shmup ships. Pixzip packs them 25%, 31% and 33% smaller than oxipng." src=".github/readme/gallery.png"></p>
+<p align="center"><img alt="Three of Kenney's CC0 sprite sheets at 2 and 3 times their size: Tiny Town, Pixel Shmup tiles and Pixel Shmup ships. With their original palettes, Pixzip packs them 25%, 31% and 33% smaller than oxipng." src=".github/readme/gallery.png"></p>
 
 ## How small
 
-<p align="center"><img alt="Bar charts of total size in bytes. On the public corpus: GIF 143,527, PNG 89,301, oxipng 80,155, zopflipng 80,137, WebP 76,806, Pixzip 70,362. On 65 Pinion pictures: GIF 194,676, PNG 186,414, zopflipng 174,074, oxipng 172,746, WebP 158,900, Pixzip 141,588." src=".github/readme/sizes.png"></p>
+The gallery above shows sizes with the original palette order. By default Pixzip searches for a better order, saving **1,368 bytes** across the eight public pictures.
 
 | Picture | Pixels | Colours | PNG | oxipng | zopflipng | WebP | GIF | Pixzip |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| micro-roguelike | 8,960 | 20 | 2,338 | 2,081 | 2,071 | 2,086 | 2,645 | **1,866** |
-| one-bit | 270,336 | 8 | 23,049 | 20,455 | 20,457 | 20,386 | 33,307 | **18,306** |
-| one-bit-clear | 270,336 | 8 | 22,874 | 20,468 | 20,470 | 20,392 | 33,315 | **18,292** |
-| shmup-ships | 8,192 | 14 | 1,046 | 927 | 993 | 878 | 1,211 | **618** |
-| shmup-tiles | 30,720 | 23 | 3,755 | 3,364 | 3,350 | 3,156 | 5,847 | **2,308** |
-| tiny-dungeon | 33,792 | 28 | 5,278 | 4,741 | 4,803 | 4,558 | 7,609 | **4,092** |
-| tiny-dungeon-scene | 472,770 | 256 | 25,935 | 23,613 | 23,479 | **21,116** | 52,269 | 21,481 |
-| tiny-town | 33,792 | 34 | 5,026 | 4,506 | 4,514 | 4,234 | 7,324 | **3,399** |
-| **Corpus total** | | | 89,301 | 80,155 | 80,137 | 76,806 | 143,527 | **70,362** |
+| micro-roguelike | 8,960 | 20 | 2,338 | 2,081 | 2,071 | 2,086 | 2,645 | **1,838** |
+| one-bit | 270,336 | 8 | 23,049 | 20,455 | 20,457 | 20,386 | 33,307 | **18,284** |
+| one-bit-clear | 270,336 | 8 | 22,874 | 20,468 | 20,470 | 20,392 | 33,315 | **18,284** |
+| shmup-ships | 8,192 | 14 | 1,046 | 927 | 993 | 878 | 1,211 | **616** |
+| shmup-tiles | 30,720 | 23 | 3,755 | 3,364 | 3,350 | 3,156 | 5,847 | **2,278** |
+| tiny-dungeon | 33,792 | 28 | 5,278 | 4,741 | 4,803 | 4,558 | 7,609 | **4,052** |
+| tiny-dungeon-scene | 472,770 | 256 | 25,935 | 23,613 | 23,479 | 21,116 | 52,269 | **20,309** |
+| tiny-town | 33,792 | 34 | 5,026 | 4,506 | 4,514 | 4,234 | 7,324 | **3,333** |
+| **Corpus total** | | | 89,301 | 80,155 | 80,137 | 76,806 | 143,527 | **68,994** |
 | **65 Pinion pictures** | | 12 to 42 | 186,414 | 172,746 | 174,074 | 158,900 | 194,676 | **141,588** |
 
 Sizes are in bytes, for whole files including the header and palette.
 
-- **The corpus** is in [`corpus/`](corpus/): tile sheets and one scene from [Kenney](https://kenney.nl)'s CC0 packs. Pixzip is smallest on all but the 256-colour scene, where WebP is 2% smaller.
-- **Pinion's pictures** are private: portraits, a title screen and sprites.
+- **The corpus** is in [`corpus/`](corpus/): tile sheets and one scene from [Kenney](https://kenney.nl)'s CC0 packs. Pixzip is smallest on all eight, including the 256-colour scene.
+- **Pinion's pictures** are private portraits, a title screen and sprites. Their row keeps the game's original palette orders.
 - **PNG** is an indexed PNG with the picture's own palette, written by [LodePNG](https://github.com/lvandeve/lodepng). The optimisers all start from that file:
   - oxipng 10.2.1, with `-o max -Z --strip safe`;
   - [zopflipng](https://github.com/google/zopfli), with `-m`;
@@ -45,7 +45,14 @@ Sizes are in bytes, for whole files including the header and palette.
 - **GIF** is [ImageMagick](https://imagemagick.org) 7.1's output, squeezed by [gifsicle](https://www.lcdf.org/gifsicle/) 1.96 with `-O3`.
 - [optipng](https://optipng.sourceforge.net) 7.9.1 was measured too, but it never beat oxipng.
 
-`pixzip compare` makes every column of this table.
+Run `./pixzip compare corpus/*.png` to measure the public corpus.
+
+<details>
+<summary>Sizes with the original palettes (<code>compare --keep-palette</code>)</summary>
+
+<p align="center"><img alt="Total bytes with the original palette orders. On the public corpus: GIF 143,527, PNG 89,301, oxipng 80,155, zopflipng 80,137, WebP 76,806, Pixzip 70,362. On 65 Pinion pictures: GIF 194,676, PNG 186,414, zopflipng 174,074, oxipng 172,746, WebP 158,900, Pixzip 141,588." src=".github/readme/sizes.png"></p>
+
+</details>
 
 | Decoder size, x86-64 | GCC 16.2 | Clang 22.1 |
 |---|---:|---:|
@@ -140,7 +147,7 @@ Each question is asked in a context, so the coder learns what usually happens wh
 
 The encoder also codes the picture backwards, from the bottom right, and keeps the shorter stream.
 
-The PNG tool can choose which index stands for each colour. It groups colours that often appear as literals close together in the same tree. That gives them common leading bits, which the coder can learn faster. The library calls keep the indices you give them.
+The PNG tool groups colours that often appear close together as literals in the same tree. That gives them common leading bits, which the coder can learn faster. It tries swapping colours and whole groups, estimating the cost from up to 16,384 literals per scan. The smallest complete file wins. The library calls keep the indices you give them.
 
 Pixzip never treats an index as a number to predict. In a palette picture, close indices need not be close colours, so it only asks which colours are equal and which sit next to which. That puts it closer to [JBIG](https://en.wikipedia.org/wiki/JBIG), which also codes binary decisions in context with an adaptive arithmetic coder, than to PNG.
 
@@ -151,7 +158,7 @@ Pixzip comes from Pinion, where it packs the title screen, the portraits and the
 - **What stayed:** the 1/16 adaptation rate, the index bits by north colour, the north-east question by north colour, the column parity, a 75% starting bias against north-east, and the backward scan.
 - **What didn't help:** a fourth neighbour, other contexts for the index bits, other scan orders, and Gray or XOR coding of the indices.
 
-Pixzip widens Pinion's coder from 64 colours to 256. For pictures of up to 64 colours, its streams are Pinion's bit for bit.
+Pixzip widens Pinion's coder from 64 colours to 256. Given the same indices and up to 64 colours, its streams are Pinion's bit for bit.
 
 ## Run the tests
 
@@ -159,12 +166,12 @@ Pixzip widens Pinion's coder from 64 colours to 256. For pictures of up to 64 co
 CC=clang python3 test.py
 ```
 
-This builds the decoder, the encoder and the tool with AddressSanitizer and UndefinedBehaviorSanitizer, in about ten seconds. It checks that:
+This builds the decoder, the encoder and the tool with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 - the decoder compiles with `-ffreestanding -nostdlib` and has no undefined symbols;
 - the C encoder matches `pixzip.py`, the Python reference, byte for byte, at every palette-size edge from 1 to 256 entries and at sizes from 1 × 1 to 65,535 × 1;
 - the C decoder decodes it all into buffers of exactly the size needed;
-- every corpus picture round-trips to the same pixels and packs again to the same bytes, and `--keep-palette` reproduces the original files;
+- every corpus picture round-trips to the same pixels and packs again to the same bytes, and `--keep-palette` reproduces the original files.
 - damaged and truncated files, a flipped bit in every byte, and thousands of random streams get the same verdict from the C and Python decoders;
 - the tool refuses what it can't keep: more than 256 colours, 16-bit colour, non-PNG files and damaged Pixzip files.
 
