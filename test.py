@@ -32,7 +32,7 @@ atexit.register(shutil.rmtree, work, True)
 strict = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
 sanitized = strict + ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 # The digest of the corpus's packed files, in name order.
-CORPUS = "57aba2bbd76e720882e7ae6845f45e01d09d922a40dfcc435be5cd513f4015d2"
+CORPUS = "d6cc866529611305a171b3b50303a759aa7d15f6455d473fb2df465127675eef"
 KEPT = "644da41e601ab3162c99119c990eeac8fff86962581aa23b139d9e0b7f08df84"
 
 

@@ -214,7 +214,8 @@ struct search {
 };
 
 /* A swap affects only trees that have seen one of its colours. */
-static void try_swap(const struct picture *p, struct search *s, uint32_t i, uint32_t j, uint32_t width)
+static void try_swap(const struct picture *p, struct search *s, uint32_t i, uint32_t j, uint32_t width,
+                     uint32_t slack)
 {
     uint8_t map[256];
     uint32_t t, c, trial[256];
@@ -235,7 +236,7 @@ static void try_swap(const struct picture *p, struct search *s, uint32_t i, uint
             }
         sum += trial[c];
     }
-    if (sum < s->total) {
+    if (sum < s->total + slack) {
         s->total = sum;
         memcpy(s->cost, trial, p->k * sizeof *trial);
     } else
@@ -246,6 +247,7 @@ static void refine(const struct picture *p, const struct literal *lit, uint32_t 
 {
     struct search s = { 0 };
     uint32_t k = p->k, pass, width, i, j;
+    uint64_t best;
 
     prepare(&s.model, lit, count, k);
     s.total = alpha_cost(p, map);
@@ -254,19 +256,26 @@ static void refine(const struct picture *p, const struct literal *lit, uint32_t 
         s.cost[i] = tree_cost(&s.model, s.model.ctx + i, map);
         s.total += s.cost[i];
     }
-    /* Try individual indices, then whole branches of the tree. */
-    for (pass = 0; pass < 3; pass++) {
+    best = s.total;
+    /* Allow a move costing less than four bits, then one, then none.
+       This can break up a poor pairing before a better one is found. */
+    for (pass = 0; pass < 4; pass++) {
+        uint32_t slack = pass == 0 ? 4 * 4096 : pass == 1 ? 4096 : 0;
         uint64_t before = s.total;
 
         for (width = 1; 2 * width <= k; width *= 2)
             for (i = 0; i + 2 * width <= k; i += width)
                 for (j = i + width; j + width <= k; j += width)
-                    try_swap(p, &s, i, j, width);
-        if (s.total == before)
+                    if ((i ^ j) != width)    /* Swapping siblings just inverts a bit. */
+                        try_swap(p, &s, i, j, width, slack);
+        if (s.total < best) {
+            best = s.total;
+            for (i = 0; i < k; i++)
+                map[s.order[i]] = (uint8_t)i;
+        }
+        if (!slack && s.total == before)
             break;
     }
-    for (i = 0; i < k; i++)
-        map[s.order[i]] = (uint8_t)i;
 }
 
 static int palette_order(const struct picture *p, int rev, uint8_t *map)
